@@ -253,7 +253,7 @@ test("MCP calls use the stored key; bad tokens and foreign origins are refused",
   assert.equal(init.json.result.serverInfo.name, "mess-mcp-iiith");
 
   const list = await mcp(tokens.access_token, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-  assert.equal(list.json.result.tools.length, 19);
+  assert.equal(list.json.result.tools.length, 17);
   const schemas = JSON.stringify(list.json.result.tools.map((t) => t.inputSchema));
   assert.doesNotMatch(schemas, /\$schema|9007199254740991/, "tool schemas carry no zod noise");
 

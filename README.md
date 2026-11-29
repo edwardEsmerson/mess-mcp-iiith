@@ -87,7 +87,7 @@ If the portal rejects the key, the next request fails and your app asks you to s
 
 Your app can register and cancel meals for you. Registrations are added to your bill and cancellations count toward your monthly limit, so read what it plans to do before you say yes. Tools are marked read-only, write or destructive, so apps can ask before cancelling or deleting anything.
 
-There are 19 tools. Dates are YYYY-MM-DD in IST, and money is in paise.
+There are 17 tools. Dates are YYYY-MM-DD in IST, and money is in paise.
 
 Menus and messes:
 
@@ -98,7 +98,7 @@ Menus and messes:
 Meals:
 
 - get_registrations: your meals over a date range (default: the next 7 days), with status and price.
-- set_meal_mess: choose, or change, the mess for one or more meals. Charged to your bill.
+- set_meal_mess: register for meals, any mess for each meal, or change a meal's mess. Charged to your bill.
 - cancel_meal: opt out of meals. Not charged, but it uses one of your monthly cancellations. Can undo.
 - skip_meal: say you won't come. You are still charged and no cancellation is used. Can undo.
 
@@ -108,11 +108,9 @@ Extras:
 - register_extra: register for an extra item. Charged to your bill.
 - delete_extra_registration: delete an extra you registered.
 
-Monthly registration:
+Monthly plan:
 
-- get_monthly_registration: your registration for a month.
-- create_monthly_registration: register at one mess for a whole month. Charged to your bill.
-- delete_monthly_registration: delete it.
+- get_monthly_registration: a monthly plan at one mess, if you have one. Most people don't; meals are registered one by one with set_meal_mess.
 
 Bill and feedback:
 
@@ -126,7 +124,9 @@ Account:
 - update_preferences: change your preferences: email reminders, daily QR token reset, feedback prompts and so on.
 - reset_qr_token: reset the QR code used to verify meals. The old QR code stops working.
 
-Version 0.3.0 merged 31 tools into these 19 and renamed some of them. register_meal is now set_meal_mess, uncancel_meal became the undo option of cancel_meal, and get_user_info and get_preferences became get_account. If your app saved permissions for the old names, allow the new ones again.
+Version 0.3.0 merged 31 tools into 19 and renamed some of them. register_meal is now set_meal_mess, uncancel_meal became the undo option of cancel_meal, and get_user_info and get_preferences became get_account. If your app saved permissions for the old names, allow the new ones again.
+
+Version 0.4.0 removed create_monthly_registration and delete_monthly_registration. Models took them for the way to register for a month, but the portal registers each meal on its own; set_meal_mess does that.
 
 ## Run it yourself
 
