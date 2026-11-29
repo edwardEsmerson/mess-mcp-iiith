@@ -49,9 +49,7 @@ const json = (result) => JSON.parse(text(result));
 
 const EXPECTED_TOOLS = [
   "cancel_meal",
-  "create_monthly_registration",
   "delete_extra_registration",
-  "delete_monthly_registration",
   "get_account",
   "get_bill",
   "get_deadlines",
@@ -91,7 +89,11 @@ test("tools/list: the merged set, annotations and compact schemas", () =>
     assert.match(byName.set_meal_mess.description, /call this again/);
     assert.doesNotMatch(byName.cancel_meal.description, /registration/i);
     assert.doesNotMatch(session.instructions, /register_meal|Never cancel|replaces the registration/);
-    for (const name of ["set_meal_mess", "register_extra", "create_monthly_registration", "cancel_meal"]) {
+    // Meals are registered one by one with set_meal_mess; nothing offers a one-mess month instead
+    assert.match(byName.set_meal_mess.description, /^Register for meals/);
+    assert.match(session.instructions, /no monthly or weekly sign-up/);
+    assert.doesNotMatch(session.instructions, /monthly_registration/);
+    for (const name of ["set_meal_mess", "register_extra", "cancel_meal"]) {
       assert.match(byName[name].description, /confirm with the user/i, name);
     }
   }));

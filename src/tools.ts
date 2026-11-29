@@ -149,9 +149,9 @@ const tools = {
   }),
 
   set_meal_mess: tool({
-    title: "Set a meal's mess",
+    title: "Register meals",
     description:
-      "Choose which mess you eat each listed meal at. To change a meal's mess, call this again with the new one. The meals are charged to your bill: confirm with the user first. Returns a result per meal.",
+      "Register for meals, giving each listed meal its own mess (any mess for any meal). To change a meal's mess, call this again with the new one. The meals are charged to your bill: confirm with the user first. Returns a result per meal.",
     annotations: { ...WRITE, idempotentHint: true },
     input: { meals: mealList(z.object({ date, meal, mess: messId, guests })) },
     run: async (api, { meals }) => {
@@ -181,30 +181,11 @@ const tools = {
   }),
 
   get_monthly_registration: tool({
-    title: "Get monthly registration",
-    description: "Your monthly mess registration. Defaults to the current month.",
+    title: "Get monthly plan",
+    description: "A monthly plan at one mess, which most users don't have. Not your meal registrations: those are in get_registrations. Defaults to the current month.",
     annotations: READ_ONLY,
     input: { month: month.optional(), year: year.optional() },
     run: (api, args) => api.get("/registrations/monthly", args),
-  }),
-
-  create_monthly_registration: tool({
-    title: "Register for a month",
-    description: "Register at one mess for a whole month. It is charged to your bill: confirm with the user first.",
-    annotations: WRITE,
-    input: { month, year, mess: messId },
-    run: async (api, args) => {
-      await requireMesses(api, [args.mess]);
-      return api.post("/registrations/monthly", args);
-    },
-  }),
-
-  delete_monthly_registration: tool({
-    title: "Delete monthly registration",
-    description: "Delete your monthly registration for a month.",
-    annotations: DESTRUCTIVE,
-    input: { month, year },
-    run: (api, args) => api.delete("/registrations/monthly", args),
   }),
 
   // Extras
