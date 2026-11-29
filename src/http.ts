@@ -15,8 +15,10 @@ import { RevokeOnUnauthorized } from "./auth/revoke-on-unauthorized.js";
 import { openDatabase } from "./auth/sqlite.js";
 import { loadHttpConfig } from "./config.js";
 import { MetricsRecorder } from "./metrics/recorder.js";
-import { measureRequests, metricsRouter } from "./metrics/router.js";
+import type { PortalSpan } from "./metrics/model.js";
+import { measureMcp, measureRequests, metricsRouter } from "./metrics/router.js";
 import { SqliteMetricsStore } from "./metrics/sqlite.js";
+import { TimedMessApi } from "./metrics/timed-api.js";
 import { createServer, SERVER_NAME, SERVER_VERSION } from "./server.js";
 import { siteRouter } from "./site/router.js";
 
@@ -51,11 +53,19 @@ function grantIdOf(authInfo: AuthInfo | undefined): string | undefined {
   return typeof grantId === "string" ? grantId : undefined;
 }
 
-// A user's portal access for one request, built from the grant their token points to
-function apiFor(grantId: string | undefined): MessApi {
+// A user's portal access for one request, built from the grant their token points to.
+// With metrics on, each portal request is timed and added to `spans`.
+function apiFor(grantId: string | undefined, spans: PortalSpan[]): MessApi {
   const key = grantId ? auth.grants.diningKeyFor(grantId) : undefined;
   if (!grantId || !key) throw new Error("No dining key for this token. Reconnect this app.");
-  return new RevokeOnUnauthorized(new MessApiClient(key), () => {
+  const client = new MessApiClient(key);
+  const timed = metrics
+    ? new TimedMessApi(client, (span, error) => {
+        spans.push(span);
+        metrics.portalRequest(span, error);
+      })
+    : client;
+  return new RevokeOnUnauthorized(timed, () => {
     auth.grants.revoke(grantId);
     metrics?.grantRevoked();
   });
@@ -65,7 +75,9 @@ const mcp = toNodeHandler(
   createMcpHandler(
     ({ authInfo }) => {
       const grantId = grantIdOf(authInfo);
-      return createServer(apiFor(grantId), metrics && ((tool, ms, error) => metrics.toolCall(tool, ms, error, grantId)));
+      // One server per HTTP request, so these are the portal requests of at most one tool call
+      const spans: PortalSpan[] = [];
+      return createServer(apiFor(grantId, spans), metrics && ((tool, ms, error) => metrics.toolCall(tool, ms, error, grantId, spans)));
     },
     {
       // Never log request objects or headers: they carry tokens
@@ -136,6 +148,7 @@ if (config.dashboardPassword && metrics) {
 
 app.all(
   "/mcp",
+  ...(metrics ? [measureMcp(metrics)] : []),
   originValidation(config.allowedOrigins),
   requireBearerAuth({
     verifier: auth.verifier,

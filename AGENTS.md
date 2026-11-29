@@ -60,9 +60,10 @@ src/
     pages.ts         HTML rendering only
     revoke-on-unauthorized.ts   MessApi decorator: a portal 401 revokes the grant once /auth/me confirms the key is dead
   metrics/           opt-in usage metrics (DASHBOARD_PASSWORD): /metrics for Prometheus, /dashboard as HTML
-    model.ts         ToolOutcome, DailyCount, MetricsStore interface
-    recorder.ts      MetricsRecorder: in-memory Prometheus counters + buffered daily totals
+    model.ts         ToolOutcome, DailyCount, PortalSpan, CallTiming, MetricsStore interface
+    recorder.ts      MetricsRecorder: in-memory Prometheus counters, buffered daily totals (with latency buckets), recent call timings
     sqlite.ts        daily totals and per-day active grant IDs
+    timed-api.ts     MessApi decorator that times each portal request (method and path only)
     prometheus.ts    tiny counter/histogram registry and text exposition
     dashboard.ts     HTML rendering only (no JavaScript; CSS charts with table views)
     router.ts        /metrics, /dashboard, password sign-in and session cookie, request counting

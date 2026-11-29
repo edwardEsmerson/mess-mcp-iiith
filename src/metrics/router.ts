@@ -71,7 +71,7 @@ export function metricsRouter(deps: MetricsRouterDeps): Router {
     const now = Date.now();
     const today = todayIST();
     const text = render(
-      [recorder.toolCalls, recorder.toolDuration, recorder.signIns, recorder.revocations, recorder.httpRequests],
+      [recorder.toolCalls, recorder.toolDuration, recorder.toolPortalTime, recorder.portalDuration, recorder.mcpDuration, recorder.signIns, recorder.revocations, recorder.httpRequests],
       [
         {
           name: "mess_mcp_connections",
@@ -108,6 +108,7 @@ export function metricsRouter(deps: MetricsRouterDeps): Router {
       activeInWindow: store.activeSince(since),
       connected: deps.connections.connectedByClient(now),
       portal: recorder.portal,
+      recentCalls: recorder.recentCalls(),
       host: deps.host,
       version: deps.version,
       startedAt: recorder.startedAt,
@@ -125,6 +126,20 @@ export function measureRequests(recorder: MetricsRecorder, routes: string[]): Re
   const known = new Set(routes);
   return (req, res, next) => {
     res.on("finish", () => recorder.httpRequest(known.has(req.path) ? req.path : "other", req.method, res.statusCode));
+    next();
+  };
+}
+
+// JSON-RPC methods worth telling apart on /mcp; anything else is "other", so label values stay bounded
+const MCP_METHODS = new Set(["initialize", "notifications/initialized", "server/discover", "tools/list", "tools/call", "ping"]);
+
+/** Times requests to /mcp by JSON-RPC method, from their arrival (before the token check) to the end of the reply. Mount after express.json(). */
+export function measureMcp(recorder: MetricsRecorder): RequestHandler {
+  return (req, res, next) => {
+    const started = performance.now();
+    const rpc: unknown = req.body?.method;
+    const method = req.method !== "POST" ? req.method : typeof rpc === "string" && MCP_METHODS.has(rpc) ? rpc : "other";
+    res.on("finish", () => recorder.mcpRequest(method, res.statusCode, performance.now() - started));
     next();
   };
 }

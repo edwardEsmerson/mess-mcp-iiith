@@ -13,6 +13,24 @@ export interface DailyCount {
   value: number;
 }
 
+/** One portal request made while serving a tool call. `request` is "METHOD /endpoint"; start is performance.now(). */
+export interface PortalSpan {
+  request: string;
+  start: number;
+  ms: number;
+}
+
+/** A finished tool call's timings, kept in memory for the dashboard's slowest-calls table. No arguments or results. */
+export interface CallTiming {
+  at: number;
+  tool: string;
+  outcome: ToolOutcome;
+  ms: number;
+  /** Wall time with at least one portal request in flight (parallel requests count once). */
+  portalMs: number;
+  portal: { request: string; ms: number }[];
+}
+
 export interface ActiveMark {
   day: string;
   subject: string;
