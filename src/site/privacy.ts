@@ -1,7 +1,7 @@
 // HTML for GET /privacy. Rendering only. Every claim here is read off the code:
 //   keys sealed with AES-256-GCM, tokens and codes stored as SHA-256 hashes ... auth/crypto.ts, auth/grants.ts, auth/tokens.ts
 //   tables, what each row holds, when rows are deleted ... auth/sqlite.ts, auth/revoke-on-unauthorized.ts
-//   usage statistics (only with DASHBOARD_PASSWORD) ... metrics/recorder.ts, metrics/sqlite.ts
+//   usage statistics (only with DASHBOARD_PASSWORD) ... metrics/recorder.ts, metrics/sqlite.ts, metrics/timed-api.ts
 // Change the code's behaviour and this page needs the same change.
 
 import { escapeHtml } from "../auth/pages.js";
@@ -17,7 +17,7 @@ export interface PrivacyPage {
 
 export function renderPrivacy(page: PrivacyPage): string {
   const statistics = page.metricsEnabled
-    ? `<li><strong>Usage statistics (turned on for this server).</strong> Daily totals only: how many times each tool was used and how often it failed, how many sign-ins worked or failed, and how many connections were ended because the portal rejected a key. To count active users it also keeps a list of which connection IDs made a request on each day. Those IDs are random and aren't tied to your name or roll number.</li>`
+    ? `<li><strong>Usage statistics (turned on for this server).</strong> Daily totals only: how many times each tool was used, how often it failed and how long it took, how long requests to the mess portal took (by which portal page, never what was sent or returned), how many sign-ins worked or failed, and how many connections were ended because the portal rejected a key. The timings of the last few hundred tool calls (which tool, when, and how long each portal request took) are also kept in memory to find slow calls, and are lost when the server restarts. To count active users it also keeps a list of which connection IDs made a request on each day. Those IDs are random and aren't tied to your name or roll number.</li>`
     : `<li><strong>Usage statistics (turned off for this server).</strong> This server doesn't count or record how it is used.</li>`;
   const statisticsRetention = page.metricsEnabled
     ? `<li><strong>Usage statistics:</strong> the daily lists of connection IDs are deleted after ${ACTIVE_LIST_RETENTION}, and the daily totals after a little over a year.</li>`

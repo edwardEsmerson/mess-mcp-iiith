@@ -299,6 +299,11 @@ test("metrics and dashboard: password required, counts what earlier cases did", 
   assert.match(text, /^mess_mcp_sign_ins_total\{outcome="rejected_key"\} 1$/m);
   assert.match(text, /^mess_mcp_sign_ins_total\{outcome="cancelled"\} 1$/m);
   assert.match(text, /^mess_mcp_tool_call_duration_seconds_count\{tool="get_bill"\} 2$/m);
+  assert.match(text, /^mess_mcp_tool_portal_seconds_total\{tool="get_bill"\} [\d.e-]+$/m);
+  assert.match(text, /^mess_mcp_portal_request_duration_seconds_count\{method="GET",endpoint="\/registrations\/bill",outcome="ok"\} 1$/m);
+  assert.match(text, /^mess_mcp_portal_request_duration_seconds_count\{method="GET",endpoint="\/auth\/me",outcome="portal_rejected"\} 1$/m, "the identity recheck after a 401 is timed too");
+  assert.match(text, /^mess_mcp_mcp_request_duration_seconds_count\{method="tools\/call",status="200"\} \d+$/m);
+  assert.match(text, /^mess_mcp_mcp_request_duration_seconds_count\{method="tools\/list",status="401"\} \d+$/m, "refused requests are counted by status");
   assert.match(text, /^mess_mcp_active_users\{window="1d"\} 2$/m, "both grants that called a tool");
   assert.match(text, /^mess_mcp_connections\{app="E2E <b>Client<\/b>"\} \d+$/m, "grouped by app name, not per-registration client ID");
   assert.match(text, /^mess_mcp_http_requests_total\{route="\/token",method="POST",status="200"\} \d+$/m);
@@ -327,6 +332,8 @@ test("metrics and dashboard: password required, counts what earlier cases did", 
   assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
   const html = await page.text();
   assert.match(html, /<code>get_bill<\/code><\/td><td class="n">2<\/td>/, "daily totals were saved and read back");
+  assert.match(html, /<code>GET \/registrations\/bill<\/code><\/td><td class="n">2<\/td><td class="n">1<\/td>/, "portal requests by endpoint");
+  assert.match(html, /<h2>Slowest tool calls[^]*<code>get_bill<\/code>/, "recent calls are listed");
   assert.match(html, /aria-current="page">7 days/);
 
   const signOut = await fetch(`${BASE}/dashboard/sign-out`, { method: "POST", headers: { ...FORM, cookie }, redirect: "manual" });

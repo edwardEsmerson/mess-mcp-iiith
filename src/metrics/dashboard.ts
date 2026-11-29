@@ -4,8 +4,8 @@
 import { displayName } from "../auth/clients.js";
 import type { ConnectionCount } from "../auth/model.js";
 import { escapeHtml, FONT_PATH } from "../auth/pages.js";
-import type { DailyCount } from "./model.js";
-import { shiftDay, type PortalHealth } from "./recorder.js";
+import type { CallTiming, DailyCount } from "./model.js";
+import { LATENCY_BUCKETS, shiftDay, type PortalHealth } from "./recorder.js";
 
 export const WINDOWS = [7, 30, 90];
 export const REFRESH_SECONDS = 120;
@@ -19,6 +19,8 @@ export interface DashboardData {
   activeInWindow: number;
   connected: ConnectionCount[];
   portal: PortalHealth;
+  /** Timings of the last few hundred tool calls since the server started. */
+  recentCalls: readonly CallTiming[];
   host: string;
   version: string;
   startedAt: number;
@@ -32,6 +34,11 @@ const OUTCOMES: Record<string, string> = {
   portal_down: "Portal down or unreachable",
   error: "Server error",
 };
+
+// Requests to /mcp in the order a client makes them; others follow by count
+const MCP_ORDER = ["tools/call", "tools/list", "initialize", "notifications/initialized", "server/discover", "ping"];
+const SLOW_CALLS_SHOWN = 10;
+const SLOW_CALLS_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 const SIGN_INS: Record<string, string> = {
   connected: "Connected",
@@ -112,6 +119,10 @@ code { font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
 dl { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: 14px; }
 dt { color: var(--muted); } dd { margin: 0; font-variant-numeric: tabular-nums; }
 .fine { font-size: 13px; color: var(--faint); }
+.panel > .fine, .panel > p { margin-top: 4px; }
+td.detail { color: var(--muted); font-size: 13px; }
+td.detail, th.detail { padding-left: 16px; }
+.chart-head p { font-size: 13px; }
 @media (max-width: 480px) { .tile.hero { grid-column: 1 / -1; } .tile.hero .value { font-size: 44px; } }
 `;
 
@@ -127,6 +138,12 @@ export function renderDashboard(d: DashboardData): string {
   const connected = connectionsByApp(d.connected);
   const connectedTotal = connected.reduce((n, c) => n + c.count, 0);
   const range = `in the last ${d.days} days`;
+  const toolLatency = mergeBuckets(buckets(d.counts, "tool_le"));
+  const totalMs = total(d.counts, "tool_ms");
+  const portalMs = total(d.counts, "tool_portal_ms");
+  const overhead = serverOverhead(d.counts);
+  const slowCalls = [...toolLatency].filter(([bound]) => bound === "+Inf" || Number(bound) > 10).reduce((n, [, count]) => n + count, 0);
+  const timedCalls = [...toolLatency.values()].reduce((n, c) => n + c, 0);
 
   const tiles = `
 <section class="tiles" aria-label="Summary">
@@ -135,6 +152,12 @@ export function renderDashboard(d: DashboardData): string {
   ${tile("Tool calls", compact(totalCalls), `${calls.get(d.today) ?? 0} today`)}
   ${tile("Failed calls", totalCalls ? percent(totalFailed / totalCalls) : "–", `${totalFailed} of ${totalCalls}`)}
   ${tile("Sign-ins", compact(signIns.get("connected") ?? 0), `${signIns.get("rejected_key") ?? 0} rejected keys`)}
+</section>
+<section class="tiles" aria-label="Speed">
+  ${tile("Typical tool call", quantile(toolLatency, 0.5), `median · 95% take under ${quantile(toolLatency, 0.95)}`)}
+  ${tile("Waiting on the portal", totalMs ? percent(portalMs / totalMs) : "–", "of the time tool calls take")}
+  ${tile("Server time around a call", overhead === undefined ? "–" : seconds(overhead), "token check, setup and reply, on average")}
+  ${tile("Calls over 10 s", compact(slowCalls), timedCalls ? `${percent(slowCalls / timedCalls)} of ${timedCalls}` : "none timed yet")}
 </section>`;
 
   const callChart = columnChart({
@@ -145,6 +168,20 @@ export function renderDashboard(d: DashboardData): string {
       { label: "Failed", color: "var(--failed)", values: failures },
     ],
   });
+  const toolCallsPerDay = perDay(d.counts, "tool_calls");
+  const toolMsPerDay = perDay(d.counts, "tool_ms");
+  const portalMsPerDay = perDay(d.counts, "tool_portal_ms");
+  const average = (sums: Map<string, number>) => new Map(days.map((day) => [day, Math.round((sums.get(day) ?? 0) / (toolCallsPerDay.get(day) || 1))]));
+  const timeChart = columnChart({
+    title: "Average tool call time per day",
+    note: "Where a tool call's time goes: waiting on the mess portal, or everything else this server does in the call.",
+    days,
+    unit: "ms",
+    series: [
+      { label: "Waiting on the portal", color: "var(--ok)", values: average(portalMsPerDay) },
+      { label: "Rest of the call", color: "var(--muted)", values: average(new Map(days.map((day) => [day, (toolMsPerDay.get(day) ?? 0) - (portalMsPerDay.get(day) ?? 0)]))) },
+    ],
+  });
   const activeChart = columnChart({
     title: "Active users per day",
     days,
@@ -152,11 +189,50 @@ export function renderDashboard(d: DashboardData): string {
   });
 
   const tools = toolRows(d.counts);
+  const toolBuckets = buckets(d.counts, "tool_le");
   const toolTable = tools.length
-    ? `<table><thead><tr><th>Tool</th><th class="n">Calls</th><th class="n">Failed</th><th class="n">Avg time</th></tr></thead><tbody>${tools
-        .map((t) => `<tr><td><code>${escapeHtml(t.tool)}</code></td><td class="n">${t.calls}</td><td class="n">${t.failed ? `${t.failed} (${percent(t.failed / t.calls)})` : "0"}</td><td class="n">${seconds(t.ms / t.calls)}</td></tr>`)
+    ? `<table><thead><tr><th>Tool</th><th class="n">Calls</th><th class="n">Failed</th><th class="n">Median</th><th class="n">95th pct</th><th class="n">Average</th><th class="n">On portal</th><th class="n">Portal requests</th></tr></thead><tbody>${tools
+        .map(
+          (t) =>
+            `<tr><td><code>${escapeHtml(t.tool)}</code></td><td class="n">${t.calls}</td><td class="n">${t.failed ? `${t.failed} (${percent(t.failed / t.calls)})` : "0"}</td><td class="n">${quantile(toolBuckets.get(t.tool), 0.5)}</td><td class="n">${quantile(toolBuckets.get(t.tool), 0.95)}</td><td class="n">${seconds(t.ms / t.calls)}</td><td class="n">${t.ms ? percent(t.portalMs / t.ms) : "–"}</td><td class="n">${(t.portalRequests / t.calls).toFixed(1)} per call</td></tr>`,
+        )
         .join("")}</tbody></table>`
     : `<p class="empty">No tool calls ${range}.</p>`;
+
+  const endpoints = requestRows(d.counts, "portal");
+  const endpointBuckets = buckets(d.counts, "portal_le");
+  const endpointTable = endpoints.length
+    ? `<table><thead><tr><th>Request</th><th class="n">Count</th><th class="n">Failed</th><th class="n">Median</th><th class="n">95th pct</th><th class="n">Total time</th></tr></thead><tbody>${endpoints
+        .map(
+          (e) =>
+            `<tr><td><code>${escapeHtml(e.label)}</code></td><td class="n">${e.count}</td><td class="n">${e.failed}</td><td class="n">${quantile(endpointBuckets.get(e.label), 0.5)}</td><td class="n">${quantile(endpointBuckets.get(e.label), 0.95)}</td><td class="n">${seconds(e.ms)}</td></tr>`,
+        )
+        .join("")}</tbody></table>`
+    : `<p class="empty">No portal requests ${range}.</p>`;
+
+  const mcpRows = requestRows(d.counts, "mcp").sort((a, b) => mcpRank(a.label) - mcpRank(b.label) || b.count - a.count);
+  const mcpBuckets = buckets(d.counts, "mcp_le");
+  const mcpTable = mcpRows.length
+    ? `<table><thead><tr><th>Request</th><th class="n">Count</th><th class="n">Refused</th><th class="n">Median</th><th class="n">95th pct</th></tr></thead><tbody>${mcpRows
+        .map(
+          (m) =>
+            `<tr><td><code>${escapeHtml(m.label)}</code></td><td class="n">${m.count}</td><td class="n">${m.failed}</td><td class="n">${quantile(mcpBuckets.get(m.label), 0.5)}</td><td class="n">${quantile(mcpBuckets.get(m.label), 0.95)}</td></tr>`,
+        )
+        .join("")}</tbody></table>`
+    : `<p class="empty">No requests to /mcp ${range}.</p>`;
+
+  const slowest = d.recentCalls
+    .filter((c) => d.now - c.at <= SLOW_CALLS_WINDOW_MS)
+    .sort((a, b) => b.ms - a.ms)
+    .slice(0, SLOW_CALLS_SHOWN);
+  const slowTable = slowest.length
+    ? `<table><thead><tr><th>When (IST)</th><th>Tool</th><th class="n">Total</th><th class="n">On portal</th><th class="n">Rest</th><th class="detail">Portal requests</th></tr></thead><tbody>${slowest
+        .map(
+          (c) =>
+            `<tr><td>${istTime(c.at)}</td><td><code>${escapeHtml(c.tool)}</code>${c.outcome === "ok" ? "" : ` <span class="fine">failed</span>`}</td><td class="n">${seconds(c.ms)}</td><td class="n">${seconds(c.portalMs)}</td><td class="n">${seconds(Math.max(0, c.ms - c.portalMs))}</td><td class="detail">${portalSummary(c.portal)}</td></tr>`,
+        )
+        .join("")}</tbody></table>`
+    : `<p class="empty">No tool calls in the last 24 hours since the server started.</p>`;
 
   const appTable = connected.length
     ? simpleTable(["App", "Connections"], connected.map((c) => [escapeHtml(c.app), String(c.count)]))
@@ -180,14 +256,18 @@ export function renderDashboard(d: DashboardData): string {
 </header>
 ${tiles}
 <section class="panel">${callChart}</section>
+<section class="panel">${timeChart}</section>
 <section class="panel">${activeChart}</section>
+<section class="panel"><h2>Tools ${range}</h2><p class="fine">"On portal" is the share of the tool's time spent waiting on the mess portal. Several portal requests per call usually means one per meal, made one after another.</p><div class="scroll">${toolTable}</div></section>
 <div class="grid2">
-  <section class="panel"><h2>Tools ${range}</h2><div class="scroll">${toolTable}</div></section>
-  <div class="stack">
-    <section class="panel"><h2>Connected apps</h2>${appTable}</section>
-    <section class="panel"><h2>Call outcomes ${range}</h2>${outcomeTable}</section>
-    <section class="panel"><h2>Sign-ins ${range}</h2>${signInTable}</section>
-  </div>
+  <section class="panel"><h2>Portal requests ${range}</h2><p class="fine">Each request to the mess portal, slowest in total first.</p><div class="scroll">${endpointTable}</div></section>
+  <section class="panel"><h2>Requests from apps ${range}</h2><p class="fine">Requests to <code>/mcp</code>, from arriving here to the reply leaving. Refused ones (an expired token) aren't timed. Many <code>initialize</code> or <code>tools/list</code> per <code>tools/call</code> means the app sets up again for each call.</p><div class="scroll">${mcpTable}</div></section>
+</div>
+<section class="panel"><h2>Slowest tool calls in the last 24 hours</h2><p class="fine">From the last few hundred calls, kept in memory since the server started.</p><div class="scroll">${slowTable}</div></section>
+<div class="grid2">
+  <section class="panel"><h2>Connected apps</h2>${appTable}</section>
+  <section class="panel"><h2>Call outcomes ${range}</h2>${outcomeTable}</section>
+  <section class="panel"><h2>Sign-ins ${range}</h2>${signInTable}</section>
 </div>
 <section class="panel">
   <h2 style="margin-bottom:10px">Server</h2>
@@ -199,6 +279,7 @@ ${tiles}
     <dt>Node.js</dt><dd>${escapeHtml(process.version)}</dd>
   </dl>
 </section>
+<p class="fine">Times are measured on this server, from a request reaching it to the reply leaving it. The app's own time (its model deciding on a call and reading the answer) and the network between the app and this server (Cloudflare, Tailscale Funnel) aren't visible here: if a call feels much slower than these numbers, the rest went there. Percentiles are estimated from time buckets.</p>
 <p class="fine">Users are counted per connection, so someone using two apps counts twice. Days are IST. Only totals are kept: no keys, tokens, names or meal data.</p>`;
 
   return `<!doctype html>
@@ -221,17 +302,19 @@ interface Series {
   values: Map<string, number>;
 }
 
-// Stacked columns, one per day, bottom series first. Two or more series get a legend.
-function columnChart({ title, days, series }: { title: string; days: string[]; series: Series[] }): string {
+// Stacked columns, one per day, bottom series first. Two or more series get a legend. With unit "ms", values are durations.
+function columnChart({ title, note, days, series, unit }: { title: string; note?: string; days: string[]; series: Series[]; unit?: "ms" }): string {
+  const format = unit === "ms" ? seconds : String;
+  const tickFormat = unit === "ms" ? (ms: number) => `${Number((ms / 1000).toFixed(1))}s` : compact;
   const totals = days.map((day) => series.reduce((n, s) => n + (s.values.get(day) ?? 0), 0));
   const max = niceMax(Math.max(0, ...totals));
   const legend = series.length > 1 ? `<div class="legend">${series.map((s) => `<span style="--swatch:${s.color}">${s.label}</span>`).join("")}</div>` : "";
-  const ticks = [max, max / 2, 0].map((v) => `<div class="tick${v === 0 ? " base" : ""}" style="bottom:${(v / max) * 100}%"><span>${compact(v)}</span></div>`).join("");
+  const ticks = [max, max / 2, 0].map((v) => `<div class="tick${v === 0 ? " base" : ""}" style="bottom:${(v / max) * 100}%"><span>${tickFormat(v)}</span></div>`).join("");
 
   const columns = days
     .map((day, i) => {
       const values = series.map((s) => s.values.get(day) ?? 0);
-      const tip = [longDay(day), ...series.map((s, j) => `${s.label}: ${values[j]}`)].join("\n");
+      const tip = [longDay(day), ...series.map((s, j) => `${s.label}: ${format(values[j])}`)].join("\n");
       const segments = series
         .map((s, j) => (values[j] > 0 ? `<span class="seg" style="--swatch:${s.color};flex-grow:${values[j]}"></span>` : ""))
         .join("");
@@ -243,13 +326,13 @@ function columnChart({ title, days, series }: { title: string; days: string[]; s
   const xaxis = labelled.map((i) => `<span style="left:${((i + 0.5) / days.length) * 100}%">${shortDay(days[i])}</span>`).join("");
 
   const tableRows = days
-    .map((day) => [shortDay(day), ...series.map((s) => String(s.values.get(day) ?? 0))])
+    .map((day) => [shortDay(day), ...series.map((s) => format(s.values.get(day) ?? 0))])
     .reverse();
 
   return `
 <figure style="margin:0">
-  <div class="chart-head"><h2>${title}</h2>${legend}</div>
-  <div class="plot" role="img" aria-label="${escapeHtml(title)}, ${days.length} days, peak ${Math.max(0, ...totals)}">
+  <div class="chart-head"><div><h2>${title}</h2>${note ? `<p>${escapeHtml(note)}</p>` : ""}</div>${legend}</div>
+  <div class="plot" role="img" aria-label="${escapeHtml(title)}, ${days.length} days, peak ${format(Math.max(0, ...totals))}">
     ${ticks}
     <ol class="cols" style="--gap:${days.length > 45 ? 1 : 2}px">${columns}</ol>
   </div>
@@ -281,9 +364,81 @@ function toolRows(counts: DailyCount[]) {
   const calls = perLabel(counts, "tool_calls");
   const failed = perLabel(counts, "tool_failures");
   const ms = perLabel(counts, "tool_ms");
+  const portalMs = perLabel(counts, "tool_portal_ms");
+  const portalRequests = perLabel(counts, "tool_portal_requests");
   return [...calls]
-    .map(([tool, n]) => ({ tool, calls: n, failed: failed.get(tool) ?? 0, ms: ms.get(tool) ?? 0 }))
+    .map(([tool, n]) => ({ tool, calls: n, failed: failed.get(tool) ?? 0, ms: ms.get(tool) ?? 0, portalMs: portalMs.get(tool) ?? 0, portalRequests: portalRequests.get(tool) ?? 0 }))
     .sort((a, b) => b.calls - a.calls || a.tool.localeCompare(b.tool));
+}
+
+// Portal endpoints ("portal") or /mcp methods ("mcp"), slowest in total first
+function requestRows(counts: DailyCount[], kind: "portal" | "mcp") {
+  const requests = perLabel(counts, `${kind}_requests`);
+  const failed = perLabel(counts, kind === "portal" ? "portal_failures" : "mcp_refused");
+  const ms = perLabel(counts, `${kind}_ms`);
+  return [...requests]
+    .map(([label, count]) => ({ label, count, failed: failed.get(label) ?? 0, ms: ms.get(label) ?? 0 }))
+    .sort((a, b) => b.ms - a.ms || b.count - a.count);
+}
+
+const mcpRank = (method: string) => (MCP_ORDER.includes(method) ? MCP_ORDER.indexOf(method) : MCP_ORDER.length);
+
+// Average time a tools/call request spends outside the tool itself: token check, building the server, writing the reply
+function serverOverhead(counts: DailyCount[]): number | undefined {
+  const timed = (perLabel(counts, "mcp_requests").get("tools/call") ?? 0) - (perLabel(counts, "mcp_refused").get("tools/call") ?? 0);
+  const calls = total(counts, "tool_calls");
+  if (!timed || !calls) return undefined;
+  return Math.max(0, (perLabel(counts, "mcp_ms").get("tools/call") ?? 0) / timed - total(counts, "tool_ms") / calls);
+}
+
+// "GET /mess/info 0.8 s, POST /registrations ×21 (25.3 s)": grouped by request, in the order first made
+function portalSummary(portal: CallTiming["portal"]): string {
+  if (portal.length === 0) return "none";
+  const groups = new Map<string, { n: number; ms: number }>();
+  for (const { request, ms } of portal) {
+    const group = groups.get(request) ?? { n: 0, ms: 0 };
+    groups.set(request, { n: group.n + 1, ms: group.ms + ms });
+  }
+  return [...groups]
+    .map(([request, { n, ms }]) => `<code>${escapeHtml(request)}</code> ${n > 1 ? `×${n} (${seconds(ms)})` : seconds(ms)}`)
+    .join(", ");
+}
+
+/** Bucket counts per label, from daily "<kind>_le" totals labelled "<label>|<bound>". */
+function buckets(counts: DailyCount[], name: string): Map<string, Map<string, number>> {
+  const out = new Map<string, Map<string, number>>();
+  for (const c of counts) {
+    if (c.name !== name) continue;
+    const split = c.label.lastIndexOf("|");
+    const label = c.label.slice(0, split);
+    const bound = c.label.slice(split + 1);
+    const series = out.get(label) ?? new Map<string, number>();
+    series.set(bound, (series.get(bound) ?? 0) + c.value);
+    out.set(label, series);
+  }
+  return out;
+}
+
+function mergeBuckets(byLabel: Map<string, Map<string, number>>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const series of byLabel.values()) for (const [bound, n] of series) out.set(bound, (out.get(bound) ?? 0) + n);
+  return out;
+}
+
+/** The q-th quantile, interpolated within its bucket the way Prometheus's histogram_quantile does. */
+function quantile(series: Map<string, number> | undefined, q: number): string {
+  const count = [...(series?.values() ?? [])].reduce((n, c) => n + c, 0);
+  if (!series || count === 0) return "–";
+  const rank = q * count;
+  let seen = 0;
+  let lower = 0;
+  for (const bound of LATENCY_BUCKETS) {
+    const n = series.get(String(bound)) ?? 0;
+    if (n > 0 && seen + n >= rank) return seconds((lower + ((bound - lower) * (rank - seen)) / n) * 1000);
+    seen += n;
+    lower = bound;
+  }
+  return `over ${LATENCY_BUCKETS.at(-1)} s`;
 }
 
 // Dynamically registered clients get a new ID per registration, so group by what users would call the app
